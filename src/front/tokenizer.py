@@ -140,6 +140,23 @@ class FrontTokenizer:
                 result.extend(match[0].encode("utf-8"))
         return result
 
+    def question_pieces(self, question):
+        """encode_question as (id, start, end) with the character span of each token.
+
+        The UTF-8 bytes of one non-ASCII character are separate tokens that share that character's span.
+        """
+        result = []
+        for match in QUESTION_RE.finditer(question):
+            start = match.start()
+            if match.lastgroup == "word":
+                for token in self._word_ids(match[0]):
+                    end = start + len(self._pieces[token])
+                    result.append((token, start, end))
+                    start = end
+            else:
+                result.extend((byte, start, match.end()) for byte in match[0].encode("utf-8"))
+        return result
+
     def encode_output(self, output):
         result = []
         for match in OUTPUT_RE.finditer(output):
