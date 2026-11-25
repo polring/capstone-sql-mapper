@@ -1,4 +1,7 @@
-"""Generate a DB-tagged sentence from a user question or a JSON file using a front-model GGUF."""
+"""Turn a user question or a JSON file of questions into DB-tagged sentences using a front-model GGUF.
+
+A BIO-label model (#16) labels each question token in one pass; a tagged-sentence model generates greedily.
+"""
 
 import argparse
 from pathlib import Path
@@ -9,12 +12,18 @@ from inference.back import read_questions
 from src.back.generate import generate_results
 from src.data_generation.generalized_pairs.generate import write_pairs
 from src.front.gguf import load_gguf
+from src.front.predict import predict_labels
+from src.front.tokenizer import FrontLabelTokenizer
 
 
 def predict_pairs(model, tokenizer, questions, batch_size, device):
     """Like the back model's, but a row cut off by the context limit fails instead of being saved."""
     for start in range(0, len(questions), batch_size):
         batch = questions[start:start + batch_size]
+        if isinstance(tokenizer, FrontLabelTokenizer):
+            for question, result in zip(batch, predict_labels(model, tokenizer, batch, device=device), strict=True):
+                yield {"input": question, "output": result.sentence}
+            continue
         results = generate_results(model, tokenizer, batch, device=device)
         for index, (question, result) in enumerate(zip(batch, results, strict=True), start + 1):
             if result.stop_reason != "eos":
@@ -56,6 +65,10 @@ def main(argv=None):
             pairs = predict_pairs(model, tokenizer, questions, args.batch_size or 32, device)
             write_pairs(args.output, pairs)
             print(f"Saved {len(questions)} input/output pairs to {args.output}")
+            return
+        if isinstance(tokenizer, FrontLabelTokenizer):
+            labeled, = predict_labels(model, tokenizer, [args.question], device=device)
+            print(labeled.sentence)
             return
         result, = generate_results(model, tokenizer, [args.question], device=device)
     except (OSError, ValueError) as error:

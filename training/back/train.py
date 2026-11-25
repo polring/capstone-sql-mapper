@@ -71,12 +71,15 @@ def validation_loss(model, loader, device, bf16):
     return float(total_loss) / total_tokens
 
 
-def train_epoch(model, loader, optimizer, config, device, bf16, step, total_steps):
+def train_epoch(model, loader, optimizer, config, device, bf16, step, total_steps, on_update=None):
+    """One epoch; on_update(step, loss_sum, tokens, correct, lr) after each optimizer update, with GPU tensors."""
     model.train()
     optimizer.zero_grad(set_to_none=True)
     total_loss = torch.zeros((), device=device)
     correct = torch.zeros((), dtype=torch.long, device=device)
     window_tokens = epoch_tokens = 0
+    window_loss = torch.zeros((), device=device)
+    window_correct = torch.zeros((), dtype=torch.long, device=device)
     for batch_index, (inputs, targets) in enumerate(loader, start=1):
         tokens = int(targets.ne(IGNORE).sum())
         window_tokens += tokens
@@ -85,7 +88,11 @@ def train_epoch(model, loader, optimizer, config, device, bf16, step, total_step
             loss, logits, labels = token_loss(model, inputs.to(device), targets.to(device))
         loss.backward()
         total_loss += loss.detach()
-        correct += logits.argmax(-1).eq(labels).sum()
+        hits = logits.argmax(-1).eq(labels).sum()
+        correct += hits
+        if on_update is not None:
+            window_loss += loss.detach()
+            window_correct += hits
         if batch_index % config.accumulation_steps == 0 or batch_index == len(loader):
             step += 1
             # Normalize by all non-padding SQL tokens, including in a partial last window.
@@ -97,6 +104,10 @@ def train_epoch(model, loader, optimizer, config, device, bf16, step, total_step
                 group["lr"] = config.learning_rate(step, total_steps)
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
+            if on_update is not None:
+                on_update(step, window_loss, window_tokens, window_correct, optimizer.param_groups[0]["lr"])
+                window_loss = torch.zeros((), device=device)
+                window_correct = torch.zeros((), dtype=torch.long, device=device)
             window_tokens = 0
     return step, float(total_loss) / epoch_tokens, float(correct) / epoch_tokens
 

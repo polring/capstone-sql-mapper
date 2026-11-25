@@ -1,2 +1,3 @@
 torch>=2.4
 numpy>=1.26
+tensorboard>=2.17

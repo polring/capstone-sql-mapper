@@ -198,3 +198,64 @@ class FrontTokenizer:
         if state.get("output_ids") != list(tok.output_ids):
             raise ValueError("checkpoint output whitelist does not match this tokenizer")
         return tok
+
+
+class FrontLabelTokenizer(FrontTokenizer):
+    """Question BPE plus per-token BIO labels (#16) as output classes after the merges.
+
+    labels[0] and labels[1] are KEEP and CONTINUE; the rest are tag labels (see src.front.bio).
+    """
+
+    KEEP, CONTINUE = "KEEP", "CONTINUE"
+
+    def __init__(self, vocab_size, names, merges, labels):
+        labels = list(labels)
+        if (labels[:2] != [self.KEEP, self.CONTINUE] or len(set(labels)) != len(labels)
+                or any(type(label) is not str or not label for label in labels)):
+            raise ValueError("labels must be unique strings starting with KEEP and CONTINUE")
+        super().__init__(vocab_size, names, merges)
+        self.label_base = self.merge_base + len(self.merges)
+        if self.vocab_size < self.label_base + len(labels):
+            raise ValueError("vocab_size must accommodate bytes, special IDs, tag seeds, merges and labels")
+        self.labels = tuple(labels)
+        self.output_ids = tuple(range(self.label_base, self.label_base + len(labels)))
+        self._label_ids = {label: i for i, label in zip(self.output_ids, labels)}
+
+    @classmethod
+    def fit(cls, texts, labels, vocab_size=4096, names=None):
+        """Learn question merges in the room the labels leave in the vocabulary."""
+        labels = [cls.KEEP, cls.CONTINUE, *sorted(set(labels) - {cls.KEEP, cls.CONTINUE})]
+        base = FrontTokenizer.fit(texts, vocab_size=vocab_size - len(labels), names=names)
+        return cls(vocab_size, base.names, base.merges, labels)
+
+    def encode_labels(self, labels):
+        try:
+            return [self._label_ids[label] for label in labels]
+        except KeyError as exc:
+            raise ValueError(f"label {exc.args[0]!r} is not in the tokenizer's label set") from None
+
+    def decode_labels(self, ids):
+        try:
+            return [self.labels[i - self.label_base] if i >= self.label_base else None for i in ids]
+        except IndexError:
+            raise ValueError("invalid label token ID") from None
+
+    def encode_output(self, output):
+        raise TypeError("the label tokenizer predicts per-token labels, not tagged sentences")
+
+    def to_dict(self):
+        return {**super().to_dict(), "version": 2, "labels": list(self.labels)}
+
+    @classmethod
+    def from_dict(cls, state):
+        if state.get("version") != 2 or state.get("seeds") != list(TAG_ATOMS):
+            raise ValueError("unsupported label tokenizer format or fixed vocabulary")
+        tok = cls(state["vocab_size"], state["names"], state["merges"], state["labels"])
+        if state.get("output_ids") != list(tok.output_ids):
+            raise ValueError("checkpoint output whitelist does not match this tokenizer")
+        return tok
+
+
+def tokenizer_from_dict(state):
+    """The tagged-sentence tokenizer (version 1) or the BIO label tokenizer (version 2)."""
+    return (FrontLabelTokenizer if state.get("version") == 2 else FrontTokenizer).from_dict(state)

@@ -1,11 +1,12 @@
-"""Read F32 GGUF v3 files exported for the front model's DB-tagged sentence decoder."""
+"""Read F32 GGUF v3 files exported for the front model: tagged-sentence decoder or BIO labeler (#16)."""
 
 from src.back.config import ModelConfig
 from src.back.gguf import load_gguf as _load_gguf
 
-from .tokenizer import FrontTokenizer
+from .tokenizer import FrontTokenizer, tokenizer_from_dict
 
 PROFILE = "front_tagged_v1"
+BIO_PROFILE = "front_bio_v1"  # outputs are tokenizer.labels, one per question token (src.front.predict)
 
 
 def _settings(metadata):
@@ -14,8 +15,9 @@ def _settings(metadata):
     if metadata.get("general.alignment") != 32:
         raise ValueError("expected a 32-byte GGUF alignment")
     sql = {k.removeprefix("capstone_sql."): v for k, v in metadata.items() if k.startswith("capstone_sql.")}
-    if sql.get("contract_version") != 3 or sql.get("tokenizer.profile") != PROFILE:
-        raise ValueError(f"expected capstone_sql contract 3 with the {PROFILE} tokenizer")
+    profile = sql.get("tokenizer.profile")
+    if sql.get("contract_version") != 3 or profile not in (PROFILE, BIO_PROFILE):
+        raise ValueError(f"expected capstone_sql contract 3 with the {PROFILE} or {BIO_PROFILE} tokenizer")
     try:
         for field in ("eps", "theta"):
             if type(sql[field]) is not float:
@@ -40,11 +42,15 @@ def _settings(metadata):
             if new_id != merge_base + len(merges):
                 raise ValueError("unexpected tokenizer merge ID")
             merges.append((left, right))
-        tokenizer = FrontTokenizer.from_dict({"version": 1, "vocab_size": config.vocab_size, "names": names,
-                                              "merges": merges, "seeds": sql["tokenizer.seeds"],
-                                              "output_ids": sql["tokenizer.output_ids"]})
+        state = {"version": 1, "vocab_size": config.vocab_size, "names": names, "merges": merges,
+                 "seeds": sql["tokenizer.seeds"], "output_ids": sql["tokenizer.output_ids"]}
+        if profile == BIO_PROFILE:
+            state.update(version=2, labels=sql["tokenizer.labels"])
+        tokenizer = tokenizer_from_dict(state)
         if tokenizer.merge_base != merge_base:
             raise ValueError("unexpected tokenizer merge_base")
+        if profile == BIO_PROFILE and tokenizer.label_base != sql["tokenizer.label_base"]:
+            raise ValueError("unexpected tokenizer label_base")
     except KeyError as exc:
         raise ValueError(f"missing GGUF metadata: capstone_sql.{exc.args[0]}") from exc
     return config, tokenizer
